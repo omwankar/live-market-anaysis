@@ -37,8 +37,19 @@ def _fetch_yf(symbol: str, period: str, interval: str) -> pd.DataFrame:
     )
     if df is None or df.empty:
         return pd.DataFrame()
+
+    # yfinance may return MultiIndex columns even for a single ticker.
+    # Example: ('Close', '^NSEI') which would make df['Close'] a Series-like slice.
+    try:
+        if isinstance(df.columns, pd.MultiIndex):
+            # If a single ticker, keep the OHLCV level.
+            df.columns = df.columns.get_level_values(0)
+    except Exception:
+        pass
+
     # yfinance uses index as datetime
     df = df.reset_index()
+
     # Normalize columns
     rename = {
         "Datetime": "timestamp",
@@ -51,6 +62,10 @@ def _fetch_yf(symbol: str, period: str, interval: str) -> pd.DataFrame:
         "Volume": "volume",
     }
     df.rename(columns={k: v for k, v in rename.items() if k in df.columns}, inplace=True)
+
+    # Remove any accidental duplicate columns (can happen after flattening/renaming).
+    df = df.loc[:, ~df.columns.duplicated()].copy()
+
     # Keep required columns
     keep = [c for c in ["timestamp", "open", "high", "low", "close", "volume"] if c in df.columns]
     return df[keep].copy()
@@ -75,7 +90,11 @@ def get_public_snapshot(instrument: str) -> Optional[MarketSnapshot]:
     if df.empty:
         return None
     last = df.iloc[-1]
-    ltp = float(last["close"])
+    close_val = last.get("close")
+    # Guard against duplicated columns returning a Series.
+    if isinstance(close_val, pd.Series):
+        close_val = close_val.iloc[0]
+    ltp = float(close_val)
     o = float(last.get("open", ltp))
     h = float(last.get("high", ltp))
     l = float(last.get("low", ltp))
